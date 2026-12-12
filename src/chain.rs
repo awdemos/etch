@@ -197,6 +197,15 @@ impl Blockchain {
         for hash in &new_to_apply {
             tracing::info!("reorg: applying {}", hex::encode(hash));
         }
+        // Actually repoint the tip to the higher-cumulative-work branch
+        // instead of leaving it wherever arrival order put it.
+        let best_height = self
+            .storage
+            .height_of(&best)
+            .ok_or_else(|| "reorg target block missing from storage".to_string())?;
+        self.storage
+            .set_tip(&best, best_height)
+            .map_err(|e| format!("reorg: failed to persist new tip: {}", e))?;
         Ok(())
     }
 }
@@ -253,5 +262,66 @@ mod tests {
         let result = chain.process_block(genesis.clone());
         assert!(result.is_ok());
         assert!(!result.unwrap());
+    }
+
+    #[test]
+    fn test_reorg_moves_tip_to_higher_work_branch() {
+        let tmp = TempDir::new().unwrap();
+        let mut chain = Blockchain::open(tmp.path(), easy_config()).unwrap();
+        let genesis_hash = chain.tip().0;
+
+        // Branch B first (3 blocks): it becomes the tip by arrival order.
+        let mut prev = genesis_hash;
+        let mut b_hashes = Vec::new();
+        for i in 0..3 {
+            let block = Block {
+                header: BlockHeader {
+                    previous_hash: prev,
+                    timestamp: 1_700_000_100 + i,
+                    miner_address: [2u8; 32],
+                    difficulty_vote: 0,
+                    payload_count: 0,
+                    merkle_root: [0u8; 32],
+                },
+                nonce: i,
+                payloads: vec![],
+            };
+            let h = block.hash();
+            chain.storage.store_block(&block, chain.storage.tip().1 + 1).unwrap();
+            b_hashes.push(h);
+            prev = h;
+        }
+        // Branch A second (2 blocks): lower cumulative work, but the tip
+        // now points here purely because it arrived last.
+        prev = genesis_hash;
+        for i in 0..2 {
+            let block = Block {
+                header: BlockHeader {
+                    previous_hash: prev,
+                    timestamp: 1_700_000_200 + i,
+                    miner_address: [3u8; 32],
+                    difficulty_vote: 0,
+                    payload_count: 0,
+                    merkle_root: [0u8; 32],
+                },
+                nonce: 100 + i,
+                payloads: vec![],
+            };
+            let h = block.hash();
+            chain.storage.store_block(&block, chain.storage.tip().1 + 1).unwrap();
+            prev = h;
+        }
+        let a_tip = chain.tip().0;
+        assert_ne!(a_tip, *b_hashes.last().unwrap(), "tip should be on branch A");
+
+        // Reorg must repoint the tip to the higher-cumulative-work branch.
+        chain.try_reorg().unwrap();
+        assert_eq!(
+            chain.tip().0, *b_hashes.last().unwrap(),
+            "tip must follow accumulated work, not arrival order"
+        );
+        // And a second call is a no-op.
+        chain.try_reorg().unwrap();
+        assert_eq!(chain.tip().0, *b_hashes.last().unwrap());
     }
 }

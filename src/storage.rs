@@ -1,10 +1,14 @@
-use crate::types::{Block, BlockHeader, Hash};
+use crate::types::{Block, BlockHeader, Hash, MAX_PAYLOADS_PER_BLOCK};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const PRUNE_DEPTH: u64 = 1_000;
+
+/// Max serialized block size accepted by read_block_at: every payload is
+/// 256 bytes, plus header/merkle/overhead slack.
+pub const MAX_BLOCK_BYTES: usize = MAX_PAYLOADS_PER_BLOCK * 256 + 4096;
 
 pub struct BlockStorage {
     data_dir: PathBuf,
@@ -28,6 +32,14 @@ impl BlockStorage {
 
     pub fn tip(&self) -> (Hash, u64) {
         (self.tip_hash, self.tip_height)
+    }
+
+    /// Repoint the chain tip (used by reorgs to follow accumulated work
+    /// rather than arrival order). Persists the new tip to meta.bin.
+    pub fn set_tip(&mut self, hash: &Hash, height: u64) -> io::Result<()> {
+        self.tip_hash = *hash;
+        self.tip_height = height;
+        self.save_meta()
     }
 
     pub fn get_block(&self, hash: &Hash) -> Option<Block> {
@@ -149,6 +161,15 @@ impl BlockStorage {
         let mut len_bytes = [0u8; 4];
         file.read_exact(&mut len_bytes)?;
         let len = u32::from_le_bytes(len_bytes) as usize;
+        // Cap at a sane max block size (1024 payloads x 256 B plus header
+        // slack) so a corrupted/truncated chain.bin cannot force a
+        // multi-gigabyte allocation per read.
+        if len > MAX_BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("block length {} exceeds max {}", len, MAX_BLOCK_BYTES),
+            ));
+        }
         let mut block_bytes = vec![0u8; len];
         file.read_exact(&mut block_bytes)?;
         let block: Block = postcard::from_bytes(&block_bytes)
