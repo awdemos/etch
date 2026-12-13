@@ -17,6 +17,7 @@ name = "etch"
 path = "src/lib.rs"
 
 [dependencies]
+vstd = "=0.0.0-2026-09-20-0158"
 tokio = { version = "1.43", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 postcard = { version = "1.1", features = ["use-std"] }
@@ -44,3 +45,9 @@ hex = "0.4"
 [dev-dependencies]
 tempfile = "3.16"
 tokio-test = "0.4"
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
