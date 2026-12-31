@@ -1,5 +1,7 @@
 # Etch
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/awdemos)
+
 Etch is a small timestamping blockchain in Rust. It does one thing: record 256-byte payloads in blocks that are proven with Scrypt proof-of-work, signed with an Ed25519 key, and shared between nodes over libp2p. There are no smart contracts, accounts, balances, or tokens.
 
 ## What it does
