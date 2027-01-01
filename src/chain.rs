@@ -1,6 +1,8 @@
-use crate::types::{Block, BlockHeader, ChainConfig, Difficulty, Hash, Address, Payload, MAX_PAYLOADS_PER_BLOCK};
-use crate::storage::BlockStorage;
 use crate::consensus::Consensus;
+use crate::storage::BlockStorage;
+use crate::types::{
+    Address, Block, BlockHeader, ChainConfig, Difficulty, Hash, Payload, MAX_PAYLOADS_PER_BLOCK,
+};
 use std::collections::HashMap;
 
 pub struct Blockchain {
@@ -59,9 +61,15 @@ impl Blockchain {
             return Ok(false);
         }
         let height = parent_height.map(|h| h + 1).unwrap_or(0);
-        let difficulty = Consensus::compute_difficulty(&self.storage, height, &parent_hash, &self.config.genesis_difficulty);
+        let difficulty = Consensus::compute_difficulty(
+            &self.storage,
+            height,
+            &parent_hash,
+            &self.config.genesis_difficulty,
+        );
         Consensus::validate_block(&block, &self.storage, &difficulty)?;
-        self.storage.store_block(&block, height)
+        self.storage
+            .store_block(&block, height)
             .map_err(|e| format!("storage error: {}", e))?;
         self.try_adopt_orphans();
         self.try_reorg()?;
@@ -92,9 +100,7 @@ impl Blockchain {
         timestamp: u64,
     ) -> Result<Block, String> {
         let (tip_hash, _tip_height) = self.tip();
-        let payloads: Vec<Payload> = payloads.into_iter()
-            .take(MAX_PAYLOADS_PER_BLOCK)
-            .collect();
+        let payloads: Vec<Payload> = payloads.into_iter().take(MAX_PAYLOADS_PER_BLOCK).collect();
         let merkle_root = Block::compute_merkle_root(&payloads);
         let header = BlockHeader {
             previous_hash: tip_hash,
@@ -114,7 +120,7 @@ impl Blockchain {
     pub fn current_difficulty(&self) -> Difficulty {
         let (_, height) = self.tip();
         if height == 0 {
-            self.config.genesis_difficulty.clone()
+            self.config.genesis_difficulty
         } else {
             Consensus::difficulty_at_height(&self.storage, height, &self.config.genesis_difficulty)
         }
@@ -160,21 +166,27 @@ impl Blockchain {
     fn try_reorg(&mut self) -> Result<(), String> {
         let (tip_hash, _) = self.tip();
         let all_hashes = self.storage.all_hashes();
-        let best = match Consensus::select_best_chain(&self.storage, &all_hashes, &self.config.genesis_difficulty) {
+        let best = match Consensus::select_best_chain(
+            &self.storage,
+            &all_hashes,
+            &self.config.genesis_difficulty,
+        ) {
             Some(h) => h,
             None => return Ok(()),
         };
         if best == tip_hash {
             return Ok(());
         }
-        let common = Consensus::find_common_ancestor(&self.storage, &tip_hash, &best)
-            .unwrap_or([0u8; 32]);
+        let common =
+            Consensus::find_common_ancestor(&self.storage, &tip_hash, &best).unwrap_or([0u8; 32]);
         let old_branch = Consensus::get_ancestors(&self.storage, &tip_hash);
         let new_branch = Consensus::get_ancestors(&self.storage, &best);
-        let mut old_to_apply: Vec<Hash> = old_branch.into_iter()
+        let mut old_to_apply: Vec<Hash> = old_branch
+            .into_iter()
             .take_while(|h| *h != common)
             .collect();
-        let mut new_to_apply: Vec<Hash> = new_branch.into_iter()
+        let mut new_to_apply: Vec<Hash> = new_branch
+            .into_iter()
             .take_while(|h| *h != common)
             .collect();
         old_to_apply.reverse();
@@ -185,6 +197,15 @@ impl Blockchain {
         for hash in &new_to_apply {
             tracing::info!("reorg: applying {}", hex::encode(hash));
         }
+        // Actually repoint the tip to the higher-cumulative-work branch
+        // instead of leaving it wherever arrival order put it.
+        let best_height = self
+            .storage
+            .height_of(&best)
+            .ok_or_else(|| "reorg target block missing from storage".to_string())?;
+        self.storage
+            .set_tip(&best, best_height)
+            .map_err(|e| format!("reorg: failed to persist new tip: {}", e))?;
         Ok(())
     }
 }
@@ -192,7 +213,7 @@ impl Blockchain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Payload, ChainConfig};
+    use crate::types::{ChainConfig, Payload};
     use tempfile::TempDir;
 
     #[test]
@@ -240,6 +261,67 @@ mod tests {
         let genesis = chain.get_block(&tip).unwrap();
         let result = chain.process_block(genesis.clone());
         assert!(result.is_ok());
-        assert_eq!(result.unwrap(), false);
+        assert!(!result.unwrap());
+    }
+
+    #[test]
+    fn test_reorg_moves_tip_to_higher_work_branch() {
+        let tmp = TempDir::new().unwrap();
+        let mut chain = Blockchain::open(tmp.path(), easy_config()).unwrap();
+        let genesis_hash = chain.tip().0;
+
+        // Branch B first (3 blocks): it becomes the tip by arrival order.
+        let mut prev = genesis_hash;
+        let mut b_hashes = Vec::new();
+        for i in 0..3 {
+            let block = Block {
+                header: BlockHeader {
+                    previous_hash: prev,
+                    timestamp: 1_700_000_100 + i,
+                    miner_address: [2u8; 32],
+                    difficulty_vote: 0,
+                    payload_count: 0,
+                    merkle_root: [0u8; 32],
+                },
+                nonce: i,
+                payloads: vec![],
+            };
+            let h = block.hash();
+            chain.storage.store_block(&block, chain.storage.tip().1 + 1).unwrap();
+            b_hashes.push(h);
+            prev = h;
+        }
+        // Branch A second (2 blocks): lower cumulative work, but the tip
+        // now points here purely because it arrived last.
+        prev = genesis_hash;
+        for i in 0..2 {
+            let block = Block {
+                header: BlockHeader {
+                    previous_hash: prev,
+                    timestamp: 1_700_000_200 + i,
+                    miner_address: [3u8; 32],
+                    difficulty_vote: 0,
+                    payload_count: 0,
+                    merkle_root: [0u8; 32],
+                },
+                nonce: 100 + i,
+                payloads: vec![],
+            };
+            let h = block.hash();
+            chain.storage.store_block(&block, chain.storage.tip().1 + 1).unwrap();
+            prev = h;
+        }
+        let a_tip = chain.tip().0;
+        assert_ne!(a_tip, *b_hashes.last().unwrap(), "tip should be on branch A");
+
+        // Reorg must repoint the tip to the higher-cumulative-work branch.
+        chain.try_reorg().unwrap();
+        assert_eq!(
+            chain.tip().0, *b_hashes.last().unwrap(),
+            "tip must follow accumulated work, not arrival order"
+        );
+        // And a second call is a no-op.
+        chain.try_reorg().unwrap();
+        assert_eq!(chain.tip().0, *b_hashes.last().unwrap());
     }
 }

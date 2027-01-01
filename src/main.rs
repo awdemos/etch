@@ -1,12 +1,12 @@
+use clap::Parser;
 use etch::{
     chain::Blockchain,
     cli::{Cli, Commands},
     crypto,
     miner::Miner,
-    p2p::{P2PNode, P2PEvent},
+    p2p::{P2PEvent, P2PNode},
     types::{ChainConfig, Payload},
 };
-use clap::Parser;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,8 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut secret_array = [0u8; 32];
             secret_array.copy_from_slice(&secret_bytes);
-            let keypair = crypto::load_keypair(&secret_array)
-                .expect("invalid secret key");
+            let keypair = crypto::load_keypair(&secret_array).expect("invalid secret key");
             run_node(data_dir, listen, peer, Some(keypair.public)).await?;
         }
         Commands::Node {
@@ -93,32 +92,32 @@ async fn run_node(
         p2p_node.run(event_tx).await;
     });
     if let Some(address) = miner_address {
-        let miner = Miner::new(
-            blockchain.clone(),
-            address,
-            payload_rx,
-            block_tx.clone(),
-        );
+        let miner = Miner::new(blockchain.clone(), address, payload_rx, block_tx.clone());
         tokio::spawn(miner.run());
     }
     let payload_file = data_dir.join("payloads.txt");
+    let payload_drain = data_dir.join("payloads.drain.tmp");
     let payload_tx_clone = payload_tx.clone();
     tokio::spawn(async move {
         loop {
-            if let Ok(content) = std::fs::read_to_string(&payload_file) {
-                let lines: Vec<_> = content.lines().collect();
-                if !lines.is_empty() {
-                    for line in lines {
-                        if let Ok(bytes) = hex::decode(line.trim()) {
-                            if bytes.len() == 256 {
-                                let mut payload = [0u8; 256];
-                                payload.copy_from_slice(&bytes);
-                                let _ = payload_tx_clone.send(Payload(payload)).await;
-                            }
+            // Rename-then-read: lines appended between the read and the
+            // delete land in a fresh payloads.txt and are picked up on the
+            // next cycle instead of being dropped.
+            if let Err(e) = std::fs::rename(&payload_file, &payload_drain) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::debug!("payload pump: rename failed: {}", e);
+                }
+            } else if let Ok(content) = std::fs::read_to_string(&payload_drain) {
+                for line in content.lines() {
+                    if let Ok(bytes) = hex::decode(line.trim()) {
+                        if bytes.len() == 256 {
+                            let mut payload = [0u8; 256];
+                            payload.copy_from_slice(&bytes);
+                            let _ = payload_tx_clone.send(Payload(payload)).await;
                         }
                     }
-                    let _ = std::fs::remove_file(&payload_file);
                 }
+                let _ = std::fs::remove_file(&payload_drain);
             }
             tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
         }

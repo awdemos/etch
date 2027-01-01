@@ -17,6 +17,7 @@ name = "etch"
 path = "src/lib.rs"
 
 [dependencies]
+vstd = "=0.0.0-2026-09-20-0158"
 tokio = { version = "1.43", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 postcard = { version = "1.1", features = ["use-std"] }
@@ -37,13 +38,16 @@ libp2p = { version = "0.56", features = [
 ] }
 futures = "0.3"
 clap = { version = "4.5", features = ["derive"] }
-chrono = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-thiserror = "1.0"
 hex = "0.4"
-serde-big-array = "0.5"
 
 [dev-dependencies]
 tempfile = "3.16"
 tokio-test = "0.4"
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
